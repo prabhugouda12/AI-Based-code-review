@@ -1,0 +1,723 @@
+{% extends "base.html" %}
+{% block title %}AI CodeReview Pro | Code Review & Assistant{% endblock %}
+
+{% block head %}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="workspace-clean">
+
+  <!-- Language Mismatch Warning Banner -->
+  <div id="languageMismatchAlert" class="mismatch-banner hidden">
+    <div class="mismatch-content">
+      <span class="mismatch-icon">⚠️</span>
+      <span id="mismatchMessage">Language Mismatch: Detected C code while Python is selected.</span>
+      <button class="mismatch-action-btn" id="mismatchSwitchBtn" onclick="applyDetectedLanguage()">Switch to <span id="mismatchTargetLang">C</span></button>
+    </div>
+    <button class="mismatch-close" onclick="dismissMismatchAlert()">×</button>
+  </div>
+
+  <!-- Main Toolbar -->
+  <div class="editor-toolbar">
+    <div class="toolbar-group">
+      <label class="toolbar-label" for="langSelect">Language:</label>
+      <select id="langSelect" class="clean-select" onchange="onManualLanguageChange()">
+        <option value="Python">Python (CPython)</option>
+        <option value="C">C (GCC)</option>
+        <option value="C++">C++ (G++)</option>
+        <option value="Java">Java (OpenJDK)</option>
+        <option value="JavaScript">JavaScript (Node.js)</option>
+        <option value="PHP">PHP (PHP CLI)</option>
+        <option value="C#">C# (.NET SDK)</option>
+        <option value="Go">Go (Go Compiler)</option>
+        <option value="Rust">Rust (rustc)</option>
+        <option value="Ruby">Ruby (Ruby Interpreter)</option>
+        <option value="HTML">HTML (HTML5 DOM Validator)</option>
+        <option value="CSS">CSS (CSS3 Syntax Validator)</option>
+      </select>
+      <span id="detectedLangBadge" class="detected-badge hidden">Auto: C</span>
+    </div>
+
+    <div class="toolbar-actions">
+      <label class="tool-btn upload-btn" title="Upload source file">
+        📂 Upload File
+        <input type="file" id="fileUpload" accept=".py,.c,.cpp,.h,.hpp,.java,.js,.jsx,.ts,.tsx,.php,.cs,.go,.rs,.rb,.html,.htm,.css,.txt" style="display:none" onchange="handleFileUpload(event)">
+      </label>
+      <button class="tool-btn" onclick="clearEditor()" title="Clear editor content">🗑 Clear</button>
+      <button class="tool-btn" id="downloadPdfBtn" style="display:none" onclick="downloadPDF()" title="Export review to PDF">⬇ Export PDF</button>
+      <button class="tool-btn" onclick="openCompilersModal()" title="View compiler registry and Docker sandbox status">⚙️ Compilers</button>
+      <button class="tool-btn chat-toggle-btn" id="toggleChatBtn" onclick="toggleChatPanel()">💬 Ask AI</button>
+    </div>
+  </div>
+
+  <!-- Main Code Editor Section -->
+  <div class="editor-container" id="editorContainer">
+    <!-- VS Code Monaco Editor Host -->
+    <div id="monacoEditorWrapper" class="monaco-editor-wrapper">
+      <div id="monacoEditor" class="monaco-editor-host" aria-label="VS Code Editor"></div>
+      <div id="editorResizeHandle" class="editor-resize-handle" title="Drag to resize editor height"></div>
+    </div>
+
+    <!-- Synced Backing Textarea & Offline Fallback -->
+    <textarea
+      id="codeEditor"
+      class="clean-code-editor"
+      placeholder="// Paste your source code here or click 'Upload File' above...
+// Supports 10 languages: Python, C, C++, Java, JavaScript, PHP, C#, Go, Rust, Ruby.
+// Click 'Analyze Code' to run the multi-stage review engine or 'Run Code' to execute in sandbox."
+      spellcheck="false"
+      oninput="onCodeInput()"
+    ></textarea>
+
+    <!-- Editor Action Bar -->
+    <div class="editor-action-bar">
+      <div class="action-bar-left">
+        <button id="runBtn" class="primary-analyze-btn" onclick="runAnalyzeCode()">
+          <span id="runBtnIcon">▶</span>
+          <span id="runBtnText">Analyze Code</span>
+        </button>
+        <button id="execBtn" class="execute-sandbox-btn" onclick="startInteractiveTerminal()">
+          <span id="execBtnIcon">⚡</span>
+          <span id="execBtnText">Run Code</span>
+        </button>
+        <button class="secondary-ask-btn" onclick="openChatWithCurrentCode()">
+          🤖 Ask AI About This Code
+        </button>
+      </div>
+      <div class="action-bar-right">
+        <span id="editorCursorPos" class="editor-cursor-pos">Ln 1, Col 1</span>
+        <span class="editor-stats-sep">·</span>
+        <span id="editorStats" class="editor-stats-text">0 lines</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Sandbox Terminal & Comprehensive Output Display -->
+  <div id="terminalSection" class="terminal-container hidden">
+    <!-- Drag Handle to Resize Height -->
+    <div id="termResizeHandle" class="terminal-resize-handle" title="Drag to adjust terminal height"></div>
+
+    <div class="terminal-header">
+      <div class="terminal-title">
+        <span class="term-dot green"></span>
+        <span class="term-dot yellow"></span>
+        <span class="term-dot red"></span>
+        <span class="terminal-title-text">Terminal &amp; Compiler Sandbox</span>
+        <span id="termSandboxBadge" class="term-badge">Sandbox</span>
+        <span id="termExitBadge" class="term-badge term-exit-badge hidden">Exit 0</span>
+      </div>
+
+      <!-- Output Tabs: 1. Program Output | 2. Compilation Output | 3. Runtime Errors | 4. Standard Error | 5. Test Results | 6. Execution Details -->
+      <div class="terminal-nav-tabs">
+        <button class="term-nav-tab active" data-tab="output" onclick="switchTerminalTab('output')">💻 Program Output</button>
+        <button class="term-nav-tab" data-tab="compilation" onclick="switchTerminalTab('compilation')">🔨 Compilation Output</button>
+        <button class="term-nav-tab" data-tab="runtime-errors" onclick="switchTerminalTab('runtime-errors')">⚠️ Runtime Errors <span id="termErrorBadge" class="tab-badge hidden">0</span></button>
+        <button class="term-nav-tab" data-tab="stderr" onclick="switchTerminalTab('stderr')">🛑 Standard Error</button>
+        <button class="term-nav-tab" data-tab="testcases" onclick="switchTerminalTab('testcases')">🧪 Test Results</button>
+        <button class="term-nav-tab" data-tab="details" onclick="switchTerminalTab('details')">📊 Execution Details</button>
+      </div>
+
+      <div class="terminal-header-controls">
+        <span id="termStats" class="term-stats">Ready</span>
+        <button class="term-action-btn stop" id="termStopBtn" onclick="stopTerminalExecution()" title="Stop running process" disabled>⏹ Stop</button>
+        <button class="term-action-btn" onclick="copyTerminalOutput()" title="Copy entire terminal output">📋 Copy</button>
+        <button class="term-action-btn" onclick="downloadTerminalOutput()" title="Download output log">💾 Download</button>
+        <button class="term-action-btn" onclick="clearTerminalOutput()" title="Clear terminal screen">🗑 Clear</button>
+        <button class="term-action-btn" id="termCollapseBtn" onclick="toggleTerminalCollapse()" title="Collapse or restore terminal body">➖ Collapse</button>
+        <button class="term-action-btn" id="termExpandBtn" onclick="toggleTerminalExpand()" title="Expand or restore default height">⛶ Expand</button>
+        <button class="term-action-btn" id="termFullscreenBtn" onclick="toggleTerminalFullscreen()" title="Toggle full-screen view">🖥 Fullscreen</button>
+        <button class="term-action-btn term-jump-btn hidden" id="jumpToReportBtn" onclick="jumpToReviewReport()" title="Scroll down to Review Analysis Report">📋 Report ↓</button>
+        <button class="term-close-btn" onclick="toggleTerminal(false)" title="Close terminal">×</button>
+      </div>
+    </div>
+
+    <div class="terminal-body" onclick="focusTerminalInput()">
+      <!-- Tab 1: Live Interactive Terminal (Complete stdout/stdin) -->
+      <div id="tabPane-output" class="terminal-tab-pane active">
+        <div id="terminalScreen" class="terminal-screen" onscroll="handleTerminalScroll()">
+          <pre id="terminalOutput" class="terminal-output-block"></pre>
+          <!-- Interactive Prompt & Stdin Input Line -->
+          <div id="terminalPromptLine" class="terminal-prompt-row">
+            <span class="terminal-prompt-symbol">❯</span>
+            <input
+              type="text"
+              id="terminalLiveInput"
+              class="terminal-live-input"
+              placeholder="Type input and press Enter to send to stdin..."
+              autocomplete="off"
+              spellcheck="false"
+              onkeydown="handleTerminalInputKey(event)"
+            />
+            <button id="terminalSendBtn" class="terminal-send-btn" onclick="sendTerminalLineInput()" title="Send line to program stdin">Send ↵</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Compilation Output -->
+      <div id="tabPane-compilation" class="terminal-tab-pane hidden">
+        <div class="terminal-pane-content">
+          <pre id="terminalCompilation" class="terminal-compilation-block">No compilation errors. (Compiled or interpreted cleanly)</pre>
+        </div>
+      </div>
+
+      <!-- Tab 3: Runtime Errors & Tracebacks -->
+      <div id="tabPane-runtime-errors" class="terminal-tab-pane hidden">
+        <div class="terminal-pane-content">
+          <pre id="terminalErrors" class="terminal-errors-block">No runtime errors or exceptions detected.</pre>
+        </div>
+      </div>
+
+      <!-- Tab 4: Standard Error (stderr) -->
+      <div id="tabPane-stderr" class="terminal-tab-pane hidden">
+        <div class="terminal-pane-content">
+          <pre id="terminalStderr" class="terminal-errors-block">No standard error (stderr) output recorded.</pre>
+        </div>
+      </div>
+
+      <!-- Tab 4: Test Cases & Preloaded Stdin (Mode A) -->
+      <div id="tabPane-testcases" class="terminal-tab-pane hidden">
+        <div class="terminal-pane-content testcase-panel">
+          <div class="testcase-input-group">
+            <div class="testcase-header">
+              <label for="preloadedStdinInput"><strong>Preloaded Stdin (Mode A: Batch Run)</strong></label>
+              <button class="testcase-run-btn" onclick="runPreloadedBatchExecution()">▶ Run with Preloaded Stdin</button>
+            </div>
+            <textarea
+              id="preloadedStdinInput"
+              class="testcase-stdin-field"
+              placeholder="Enter preloaded input values (one per line, e.g.&#10;15&#10;25)&#10;for batch execution..."
+              rows="3"
+            ></textarea>
+          </div>
+          <div class="testcase-results-box">
+            <label><strong>Batch Execution Result:</strong></label>
+            <pre id="testcaseResultsArea" class="testcase-results-pre">No batch test executed yet. Click 'Run with Preloaded Stdin' above.</pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Execution Details & Limits -->
+      <div id="tabPane-details" class="terminal-tab-pane hidden">
+        <div class="terminal-pane-content">
+          <div class="exec-details-grid">
+            <div class="exec-detail-card">
+              <span class="detail-label">Execution Environment</span>
+              <strong id="detailSandboxVal" class="detail-value">Host Process Sandbox</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Process Exit Code</span>
+              <strong id="detailExitCodeVal" class="detail-value">--</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Total Execution Time</span>
+              <strong id="detailExecTimeVal" class="detail-value">-- ms</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Execution Status</span>
+              <strong id="detailStatusVal" class="detail-value">Ready</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Memory Limit</span>
+              <strong class="detail-value">256 MB</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Network Sandbox</span>
+              <strong class="detail-value">Disabled (network none)</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Execution Timeout</span>
+              <strong class="detail-value">120 seconds max</strong>
+            </div>
+            <div class="exec-detail-card">
+              <span class="detail-label">Output Buffer Limit</span>
+              <strong class="detail-value">2 MB buffer (safe streaming)</strong>
+            </div>
+          </div>
+
+          <!-- Execution History Table with Timestamps -->
+          <div class="exec-history-section" style="margin-top:20px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h4 style="margin:0;font-size:14px;color:var(--text);">📜 Execution Run History</h4>
+              <span id="execHistoryCount" style="font-size:12px;color:var(--text-muted);">0 runs</span>
+            </div>
+            <div id="execHistoryTableContainer" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;background:var(--bg);">
+              <table style="width:100%;border-collapse:collapse;font-size:12px;">
+                <thead>
+                  <tr style="border-bottom:1px solid var(--border);color:var(--text-muted);text-align:left;">
+                    <th style="padding:6px 10px;">Run</th>
+                    <th style="padding:6px 10px;">Time</th>
+                    <th style="padding:6px 10px;">Language</th>
+                    <th style="padding:6px 10px;">Exit Status</th>
+                    <th style="padding:6px 10px;">Duration</th>
+                  </tr>
+                </thead>
+                <tbody id="execHistoryTableBody">
+                  <tr><td colspan="5" style="padding:10px;text-align:center;color:var(--text-muted);">No runs recorded yet in this workspace.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Review Results Container (Displayed below editor) -->
+  <div id="reviewResultsContainer" class="results-container hidden">
+
+    <!-- Loading State -->
+    <div id="resultsLoading" class="results-loading hidden">
+      <div class="spinner"></div>
+      <p>Executing multi-stage review: syntax validation, static analysis, security scanning, and scoring rubric…</p>
+    </div>
+
+    <!-- Review Content -->
+    <div id="reviewResultsContent">
+
+      <div class="review-nav-bar" style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
+        <button class="term-action-btn term-jump-btn hidden" id="jumpToTerminalBtn" onclick="jumpToTerminal()" title="Scroll up to Terminal Sandbox">⚡ Terminal Sandbox ↑</button>
+      </div>
+
+      <!-- Section: Score & 100-Point Rubric Card -->
+      <div class="rubric-score-card">
+        <div class="score-card-header">
+          <div class="score-overall-box">
+            <span class="score-number" id="overallScoreVal">--</span>
+            <span class="score-max">/ 100</span>
+            <div class="score-grade-badge" id="gradeBadge">Grade: --</div>
+          </div>
+          <div class="score-summary-box">
+            <h3 id="reviewLanguageTitle">Code Review Analysis</h3>
+            <p id="reviewExecutiveSummary">Executive summary of findings will appear here.</p>
+            <div id="setupNoticeAlert" class="setup-notice hidden"></div>
+          </div>
+        </div>
+
+        <!-- 100-Point Transparent Rubric Breakdown Table -->
+        <div class="rubric-table-wrapper">
+          <h4>📊 100-Point Rubric Scoring Breakdown</h4>
+          <table class="rubric-table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th style="width:120px;text-align:center">Max Marks</th>
+                <th style="width:140px;text-align:center">Marks Awarded</th>
+                <th>Deductions &amp; Code Evidence</th>
+              </tr>
+            </thead>
+            <tbody id="rubricTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Section A: Errors Found & Auto-Correction Actions -->
+      <div class="review-section-card" id="errorsSection">
+        <div class="section-card-header">
+          <div class="header-left">
+            <h3>🚨 Errors Found</h3>
+            <span id="errorsCountBadge" class="count-pill">0 detected</span>
+          </div>
+          <div class="header-actions">
+            <button id="smartDebugBtn" class="action-pill-btn debug" onclick="runSmartDebug()" title="Reproduce error, isolate root cause, and verify fix in sandbox" style="background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;border:none;">
+              🐞 Smart Debug
+            </button>
+            <button id="fixAllBtn" class="action-pill-btn fix-all" onclick="fixAllSafeErrors()" title="Automatically correct all safe syntax and security errors">
+              ✨ Fix All Safe Errors
+            </button>
+            <button id="compareDiffBtn" class="action-pill-btn compare hidden" onclick="openDiffModal()" title="Compare original and corrected code">
+              🔍 Compare Original &amp; Fixed
+            </button>
+            <button id="undoChangesBtn" class="action-pill-btn undo hidden" onclick="undoCodeChanges()" title="Revert editor to original code">
+              ↩ Undo Changes
+            </button>
+          </div>
+        </div>
+        <div id="errorsListContainer" class="section-card-body"></div>
+      </div>
+
+      <!-- Section B: Code Quality Feedback -->
+      <div class="review-section-card" id="qualitySection">
+        <div class="section-card-header">
+          <h3>📐 Code Quality Feedback</h3>
+        </div>
+        <div id="qualityListContainer" class="section-card-body"></div>
+      </div>
+
+      <!-- Section C: Security Analysis -->
+      <div class="review-section-card" id="securitySection">
+        <div class="section-card-header">
+          <h3>🛡️ Security Analysis</h3>
+          <span id="securityRiskBadge" class="count-pill">Low Risk</span>
+        </div>
+        <div id="securityListContainer" class="section-card-body"></div>
+      </div>
+
+      <!-- Section D: Performance & Efficiency Analysis -->
+      <div class="review-section-card" id="performanceSection">
+        <div class="section-card-header">
+          <h3>⚡ Performance &amp; Efficiency</h3>
+        </div>
+        <div id="performanceListContainer" class="section-card-body"></div>
+      </div>
+
+      <!-- Section E: Corrected Code -->
+      <div class="review-section-card" id="correctedCodeSection">
+        <div class="section-card-header">
+          <h3>✏️ Corrected Code</h3>
+          <div class="section-header-buttons">
+            <button class="tool-btn" onclick="applyFullCorrectedCode()">Apply to Editor</button>
+            <button class="tool-btn" onclick="copyCorrectedCode()">📋 Copy Code</button>
+          </div>
+        </div>
+        <div class="section-card-body">
+          <pre class="corrected-code-block"><code id="correctedCodeText">// Corrected code will appear here</code></pre>
+        </div>
+      </div>
+
+      <!-- Section F: Final Feedback & Recommendations -->
+      <div class="review-section-card" id="finalFeedbackSection">
+        <div class="section-card-header">
+          <h3>📋 Final Feedback &amp; Recommendations</h3>
+        </div>
+        <div id="finalFeedbackContainer" class="section-card-body"></div>
+      </div>
+
+    </div><!-- /reviewResultsContent -->
+
+  </div><!-- /reviewResultsContainer -->
+
+  <!-- Slide-Out / Docked AI Assistant Chat Panel -->
+  <div id="chatDrawer" class="chat-drawer hidden">
+    <div class="chat-drawer-header">
+      <div class="chat-title">
+        <span>🤖</span>
+        <strong>Gemini AI Programming Assistant</strong>
+      </div>
+      <div class="chat-header-actions">
+        <span id="chatCodeContextPill" class="context-pill">No Code Attached</span>
+        <button class="drawer-close-btn" onclick="toggleChatPanel()">×</button>
+      </div>
+    </div>
+
+    <!-- Health & Configuration Status Bar -->
+    <div class="chat-status-bar">
+      <div class="status-indicator-group">
+        <span class="status-indicator-dot green"></span>
+        <span class="status-indicator-label">Server: <strong id="serverStatusVal">Online</strong></span>
+      </div>
+      <div class="status-indicator-group">
+        <span class="status-indicator-dot" id="geminiConfigDot"></span>
+        <span class="status-indicator-label">Gemini: <strong id="geminiConfigVal">Checking…</strong></span>
+      </div>
+      <div class="status-indicator-group">
+        <span class="status-indicator-dot" id="chatLiveStatusDot"></span>
+        <span class="status-indicator-label">Status: <strong id="chatLiveStatusVal">Connected</strong></span>
+      </div>
+      <button class="status-config-btn" onclick="openKeyModal()">⚙️ Key</button>
+    </div>
+
+    <!-- Setup Card Alert if Key is missing -->
+    <div id="chatApiKeyMissingBanner" class="chat-key-banner hidden">
+      <div class="key-banner-content">
+        <p><strong>Gemini API key is not configured on the server.</strong></p>
+        <p class="key-banner-sub">Add your free key to enable AI responses, deep code explanations, and automatic corrections.</p>
+      </div>
+      <button class="key-banner-btn" onclick="openKeyModal()">Configure Key</button>
+    </div>
+
+    <!-- Chat Messages Scroll Container -->
+    <div id="chatMessages" class="chat-messages-scroll" onscroll="handleChatScroll()">
+      <div class="chat-msg ai">
+        <div class="chat-avatar">🤖</div>
+        <div class="chat-bubble">
+          <p>Hello! I'm your AI programming assistant. Ask me questions about the code in your editor, request line-by-line explanations, debug errors, or convert languages.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chat Controls (Clear, Stop, Retry, Loading) -->
+    <div class="chat-control-bar">
+      <div class="chat-control-left">
+        <button class="chat-control-btn" onclick="clearChatConversation()" title="Clear conversation history">🗑 Clear</button>
+        <button id="chatStopBtn" class="chat-control-btn stop-btn hidden" onclick="stopChatGeneration()" title="Stop AI response generation">⏹ Stop</button>
+        <button id="chatRetryBtn" class="chat-control-btn hidden" onclick="retryLastChatMessage()" title="Retry last message">🔄 Retry</button>
+      </div>
+      <div class="chat-control-right" id="chatTypingIndicator" style="display:none">
+        <span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span> <span id="chatTypingText">Generating response…</span>
+      </div>
+    </div>
+
+    <!-- Chat Input Form -->
+    <div class="chat-drawer-input">
+      <textarea
+        id="chatInput"
+        class="chat-input-field"
+        placeholder="Ask a question about the code… (Enter to send, Shift+Enter for newline)"
+        rows="2"
+        onkeydown="handleChatKey(event)"
+      ></textarea>
+      <button id="chatSendBtn" class="chat-send-action-btn" onclick="sendChatMessage()">
+        ➤
+      </button>
+    </div>
+  </div>
+
+  <!-- Modal: Compare Original & Fixed Code (Diff Viewer) -->
+  <div id="diffModal" class="modal-overlay hidden">
+    <div class="modal-card diff-modal-card">
+      <div class="modal-header">
+        <h3>🔍 Code Comparison &amp; Change Validation</h3>
+        <button class="modal-close-btn" onclick="closeDiffModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="diff-validation-summary" id="diffValidationSummary">
+          <span class="diff-tag score">Score: <strong id="diffNewScore">--</strong>/100</span>
+          <span class="diff-tag grade">Grade: <strong id="diffNewGrade">--</strong></span>
+          <span class="diff-tag status" id="diffSyntaxStatus">Checking…</span>
+        </div>
+        <div class="diff-legend">
+          <span class="legend-item"><span class="legend-swatch remove"></span> Removed / Original</span>
+          <span class="legend-item"><span class="legend-swatch add"></span> Added / Corrected</span>
+        </div>
+        <div id="diffViewerContent" class="diff-viewer-scroll"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeDiffModal()">Cancel</button>
+        <button class="primary-analyze-btn" onclick="applyDiffChanges()">Apply Changes to Editor</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Multi-Language Compiler Registry & Status -->
+  <div id="compilersModal" class="modal-overlay hidden">
+    <div class="modal-card compilers-modal-card">
+      <div class="modal-header">
+        <h3>⚙️ Multi-Language Compilers &amp; Sandbox Registry</h3>
+        <button class="modal-close-btn" onclick="closeCompilersModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="docker-status-card" id="dockerStatusCard">
+          <div class="docker-status-header">
+            <h4>Docker Container Sandbox</h4>
+            <span id="dockerStatusBadge" class="count-pill">Probing…</span>
+          </div>
+          <p id="dockerStatusDesc">Checking Docker CLI and daemon health…</p>
+          <div id="dockerInstructionsBox" class="setup-instructions-box hidden"></div>
+        </div>
+
+        <div class="compiler-list-toolbar">
+          <h4>Supported Compilers &amp; Runtimes (10 Languages)</h4>
+          <button class="tool-btn" onclick="checkAllCompilers(true)">🔄 Check All Compilers</button>
+        </div>
+
+        <div class="compiler-table-wrapper">
+          <table class="compiler-status-table">
+            <thead>
+              <tr>
+                <th>Language</th>
+                <th>Toolchain</th>
+                <th>Status</th>
+                <th>Environment</th>
+                <th>Version / Details</th>
+              </tr>
+            </thead>
+            <tbody id="compilersTableBody">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeCompilersModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Configure Gemini API Key -->
+  <div id="keyConfigModal" class="modal-overlay hidden">
+    <div class="modal-card key-modal-card">
+      <div class="modal-header">
+        <h3>🔑 Configure Google Gemini API Key</h3>
+        <button class="modal-close-btn" onclick="closeKeyModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <p>To enable the AI Assistant, line-by-line code explanations, and deep review analysis, please enter your Google Gemini API key below.</p>
+        <div class="key-instructions-note">
+          <p>Don't have a key? Get a free key at <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Google AI Studio</a>.</p>
+        </div>
+        <div class="form-group" style="margin-top:14px">
+          <label for="apiKeyInput" style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">GEMINI_API_KEY:</label>
+          <input type="password" id="apiKeyInput" class="clean-text-input" placeholder="AIzaSy..." autocomplete="off">
+        </div>
+        <div id="keySaveResult" class="key-result-msg hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeKeyModal()">Cancel</button>
+        <button id="saveKeyBtn" class="primary-analyze-btn" onclick="saveGeminiKey()">Save &amp; Verify Key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Developer & Analysis Tools -->
+  <div id="toolsModal" class="modal-overlay hidden">
+    <div class="modal-card" style="width:850px;max-width:95vw;">
+      <div class="modal-header">
+        <h3 id="toolsModalTitle">Developer Tool</h3>
+        <button class="modal-close-btn" onclick="closeToolsModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="toolsModalOptions" style="margin-bottom:14px;display:none;">
+          <label for="toolsTargetLangSelect" style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Target Language:</label>
+          <select id="toolsTargetLangSelect" class="clean-select" style="width:100%;max-width:300px;">
+            <option value="Python">Python</option>
+            <option value="JavaScript">JavaScript</option>
+            <option value="TypeScript">TypeScript</option>
+            <option value="Java">Java</option>
+            <option value="C">C</option>
+            <option value="C++">C++</option>
+            <option value="C#">C#</option>
+            <option value="Go">Go</option>
+            <option value="Rust">Rust</option>
+            <option value="PHP">PHP</option>
+            <option value="Ruby">Ruby</option>
+            <option value="HTML">HTML</option>
+            <option value="CSS">CSS</option>
+          </select>
+        </div>
+        <p id="toolsModalDescription" style="font-size:13px;color:var(--text-muted);margin-bottom:12px;"></p>
+        <div id="toolsModalLoading" class="results-loading hidden" style="padding:24px 0;">
+          <div class="spinner"></div>
+          <p id="toolsModalLoadingText">Processing with Gemini AI…</p>
+        </div>
+        <div id="toolsModalOutputContainer" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <span style="font-size:12px;font-weight:600;color:var(--text-muted);">Result:</span>
+            <div style="display:flex;gap:8px;">
+              <button class="tool-btn" id="toolsApplyBtn" onclick="applyToolsResultToEditor()" style="padding:4px 10px;font-size:12px;">Apply to Editor</button>
+              <button class="tool-btn" onclick="copyToolsResult()" style="padding:4px 10px;font-size:12px;">📋 Copy</button>
+            </div>
+          </div>
+          <pre id="toolsModalOutput" class="terminal-output-block" style="max-height:420px;overflow-y:auto;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:14px;font-family:var(--font-mono);font-size:13px;white-space:pre-wrap;"></pre>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeToolsModal()">Close</button>
+        <button id="toolsExecuteBtn" class="primary-analyze-btn" onclick="executeCurrentTool()">Execute</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Reports & Export -->
+  <div id="reportsModal" class="modal-overlay hidden">
+    <div class="modal-card" style="width:750px;max-width:95vw;">
+      <div class="modal-header">
+        <h3>📊 Review Reports &amp; Export</h3>
+        <button class="modal-close-btn" onclick="closeReportsModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:16px;">View active review metrics and export PDF documentation.</p>
+        <div id="reportsSessionSummary" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:16px;margin-bottom:16px;">
+          <div id="reportsNoSession" style="color:var(--text-muted);font-size:13px;">No active review session in the current editor. Click <strong>Analyze Code</strong> to generate a review report.</div>
+          <div id="reportsActiveSession" class="hidden">
+            <h4 id="reportsSessionTitle" style="margin-top:0;margin-bottom:8px;font-size:15px;color:var(--text);">Current Review Session</h4>
+            <div style="display:flex;gap:24px;margin-bottom:14px;font-size:13px;">
+              <div>Quality Score: <strong id="reportsScore" style="color:var(--success);">--</strong>/100</div>
+              <div>Language: <strong id="reportsLang">--</strong></div>
+              <div>Issues: <strong id="reportsIssuesCount">0</strong> detected</div>
+            </div>
+            <button class="primary-analyze-btn" onclick="downloadPDF()" style="display:inline-flex;align-items:center;gap:6px;">⬇ Export Official PDF</button>
+          </div>
+        </div>
+        <h4 style="margin:16px 0 8px 0;font-size:14px;">Previous Review History</h4>
+        <div id="reportsHistoryList" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:8px;background:var(--bg);">
+          <div style="color:var(--text-muted);font-size:12px;padding:8px;">Loading history…</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeReportsModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings -->
+  <div id="settingsModal" class="modal-overlay hidden">
+    <div class="modal-card" style="width:580px;max-width:95vw;">
+      <div class="modal-header">
+        <h3>⚙️ Application &amp; AI Settings</h3>
+        <button class="modal-close-btn" onclick="closeSettingsModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group" style="margin-bottom:14px">
+          <label style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Default Programming Language:</label>
+          <select id="settingsDefaultLang" class="clean-select" style="width:100%">
+            <option value="Python">Python</option>
+            <option value="C">C</option>
+            <option value="C++">C++</option>
+            <option value="Java">Java</option>
+            <option value="JavaScript">JavaScript</option>
+            <option value="PHP">PHP</option>
+            <option value="C#">C#</option>
+            <option value="Go">Go</option>
+            <option value="Rust">Rust</option>
+            <option value="Ruby">Ruby</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:14px">
+          <label style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Gemini AI Primary Model:</label>
+          <select id="settingsAiModel" class="clean-select" style="width:100%">
+            <option value="gemini-2.5-flash">gemini-2.5-flash (Standard &amp; Recommended)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (Advanced Reasoning)</option>
+            <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (High Speed)</option>
+            <option value="gemini-3.5-flash">gemini-3.5-flash (Next Gen)</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:14px">
+          <label style="font-size:13px;font-weight:600;display:block;margin-bottom:6px">Execution Environment:</label>
+          <div style="font-size:13px;color:var(--text-muted);background:var(--bg);padding:10px;border-radius:6px;border:1px solid var(--border);">
+            <span>Sandbox Mode: <strong>Host Isolated Subprocess Sandbox</strong></span><br>
+            <span style="font-size:11px;color:var(--text-muted);">Docker optional; subprocess sandbox provides memory limits, process isolation, and 120s timeout.</span>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:14px">
+          <button class="tool-btn" onclick="closeSettingsModal(); openKeyModal();">🔑 Change Gemini API Key</button>
+        </div>
+        <div id="settingsSaveResult" class="key-result-msg hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn" onclick="closeSettingsModal()">Cancel</button>
+        <button class="primary-analyze-btn" onclick="saveUserSettings()">Save Preferences</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Smart Debugging Modal -->
+  <div id="smartDebugModal" class="modal-overlay hidden">
+    <div class="modal-card" style="width:850px;max-width:95vw;max-height:90vh;display:flex;flex-direction:column;">
+      <div class="modal-header">
+        <h3 id="smartDebugModalTitle">🐞 Smart Debugging &amp; Verification Mode</h3>
+        <button class="modal-close-btn" onclick="closeSmartDebugModal()">×</button>
+      </div>
+      <div class="modal-body" style="overflow-y:auto;padding:16px;">
+        <div id="debugLoading" class="results-loading hidden" style="padding:24px 0;">
+          <div class="spinner"></div>
+          <p style="margin-top:10px;font-weight:600;">Reproducing bug in sandbox, tracing root cause, and verifying fix…</p>
+        </div>
+        <div id="debugResultsContainer">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+      <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:10px;">
+        <button class="tool-btn" onclick="closeSmartDebugModal()">Close</button>
+        <button id="applyDebugFixBtn" class="action-pill-btn fix-all hidden" onclick="applySmartDebugFix()">⚡ Apply Verified Fix to Editor</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+{% endblock %}

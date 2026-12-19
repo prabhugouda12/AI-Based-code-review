@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}AI CodeReview Pro{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <!-- Chart.js CDN for visual reports -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <!-- Marked.js for Markdown rendering -->
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.0/marked.min.js"></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="dark-theme">
+
+{% if current_user.is_authenticated %}
+<!-- ===== SIDEBAR ===== -->
+<aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <span class="brand-logo">&lt;/&gt;</span>
+    <span class="brand-name">AI CodeReview Pro</span>
+    <button class="sidebar-toggle" id="sidebarToggle" title="Collapse sidebar">&#8249;</button>
+  </div>
+
+  <button class="new-review-btn" onclick="startNewReview()">
+    <span>&#43;</span> New Review
+  </button>
+
+  <nav class="sidebar-nav">
+    <div class="nav-section-label">Workspace</div>
+    <a class="nav-item active" href="#" onclick="selectFeature('full_review')" id="nav-review">
+      <span class="nav-icon">🔍</span><span class="nav-label">Code Review</span>
+    </a>
+    <a class="nav-item" href="#" onclick="openChatDrawer()" id="nav-chat">
+      <span class="nav-icon">🤖</span><span class="nav-label">AI Chat Assistant</span>
+    </a>
+    <a class="nav-item" href="#" onclick="openCompilersModal()" id="nav-compilers">
+      <span class="nav-icon">⚙️</span><span class="nav-label">Compilers &amp; Sandbox</span>
+    </a>
+
+    <div class="nav-section-label" style="margin-top:14px">Analysis Modules</div>
+    <a class="nav-item" href="#" onclick="quickSelectFeature('security')">
+      <span class="nav-icon">🛡️</span><span class="nav-label">Security Scan</span>
+    </a>
+    <a class="nav-item" href="#" onclick="quickSelectFeature('optimize')">
+      <span class="nav-icon">⚡</span><span class="nav-label">Code Optimization</span>
+    </a>
+    <a class="nav-item" href="#" onclick="quickSelectFeature('convert')">
+      <span class="nav-icon">🔄</span><span class="nav-label">Language Converter</span>
+    </a>
+    <a class="nav-item" href="#" onclick="quickSelectFeature('testgen')">
+      <span class="nav-icon">🧪</span><span class="nav-label">Test Generator</span>
+    </a>
+    <a class="nav-item" href="#" onclick="quickSelectFeature('docs')">
+      <span class="nav-icon">📝</span><span class="nav-label">Docs Generator</span>
+    </a>
+
+    <div class="nav-section-label" style="margin-top:14px">Tools &amp; Reports</div>
+    <a class="nav-item" href="#" onclick="openReportsModal()">
+      <span class="nav-icon">📊</span><span class="nav-label">Reports &amp; Export</span>
+    </a>
+    <a class="nav-item" href="#" onclick="openSettingsModal()">
+      <span class="nav-icon">⚙️</span><span class="nav-label">Settings</span>
+    </a>
+  </nav>
+
+  <!-- History -->
+  <div class="sidebar-history">
+    <div class="nav-section-label" style="padding:0 12px">Recent Reviews</div>
+    <div id="historyList" class="history-list">
+      <div class="history-loading">Loading…</div>
+    </div>
+  </div>
+
+  <!-- User profile & Logout -->
+  <div class="sidebar-user">
+    <div class="user-avatar">{{ current_user.username[0].upper() }}</div>
+    <span class="user-name">{{ current_user.username }}</span>
+    <form method="POST" action="{{ url_for('auth.logout') }}" style="margin:0">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" class="logout-icon" title="Logout">⏻</button>
+    </form>
+  </div>
+</aside>
+
+<!-- Sidebar overlay for mobile -->
+<div id="sidebarOverlay" class="sidebar-overlay" onclick="closeSidebar()"></div>
+{% endif %}
+
+<!-- ===== MAIN AREA ===== -->
+<div id="mainArea" class="main-area {% if not current_user.is_authenticated %}full-width{% endif %}">
+
+  {% if not current_user.is_authenticated %}
+  <!-- Header for auth pages -->
+  <header class="auth-navbar">
+    <span class="brand-logo">&lt;/&gt;</span>
+    <span class="brand-name">AI CodeReview Pro</span>
+  </header>
+  {% else %}
+  <!-- Mobile header -->
+  <header class="mobile-header">
+    <button class="mobile-menu-btn" id="mobileMenuBtn" onclick="openSidebar()">☰</button>
+    <span class="brand-name">AI CodeReview Pro</span>
+    <div style="width:36px"></div>
+  </header>
+  {% endif %}
+
+  <!-- Flash messages -->
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="flash-container">
+      {% for category, message in messages %}
+      <div class="alert alert-{{ category }}">
+        {{ message }}
+        <button class="alert-close" onclick="this.parentElement.remove()">×</button>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  {% endwith %}
+
+  {% block content %}{% endblock %}
+</div>
+
+<script src="{{ url_for('static', filename='js/main.js') }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
